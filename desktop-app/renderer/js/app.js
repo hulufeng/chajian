@@ -14662,7 +14662,15 @@ function bindEvents() {
       state.currentPlan = s.plan || null;
       S.setCurrent(id);
       window._chatLog = [];
-      (s.messages || []).forEach(function(m){ addChatMessage(m.role === 'assistant' ? 'ai' : 'user', m.content); });
+      // 2026-12-01 修复：system 消息是给 AI 的内部指令（「模型专属引导」「执行模式：计划先行」等），
+      // 原来forEach把它们全当 user 消息渲染到聊天区——既丑又泄露内部逻辑、还占屏幕。
+      // 只过滤 UI 显示；下面恢复 agent.messages 时仍保留 system（AI 上下文需要）。
+      (s.messages || []).forEach(function(m){
+        if (m.role === 'system') return;
+        // 内部系统提示伪装成 user 角色塞进历史的（强制写码闸 / 执行模式注入），同样不显示给用户
+        if (m.role === 'user' && /^（系统提示：|^（系统：|^\(系统提示：/.test(String(m.content || '').trim())) return;
+        addChatMessage(m.role === 'assistant' ? 'ai' : 'user', m.content);
+      });
       const agent = ensureAgent(id);
       state.agent = agent;
       if (agent && !agent._fromStore) {
