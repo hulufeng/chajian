@@ -9653,8 +9653,10 @@ function detectClarification(input) {
   if (!wantCreate) return null;
   // 2026-12-01 修复：加 i 标志——用户常写「Arduino」大写，原正则小写 arduino 匹配不到，
   // 导致「写一个Arduino程序让LED闪烁」明明框架+功能都明确了还弹「开发框架」澄清卡，卡死对话。
-  const hasFramework = /arduino\s*(框架)?|esp-idf|idf\s*原生|stm32\s*库|platformio|micropython|python\s*项目|node\.?js|javascript|vue|react|前端|后端|网站|网页|小程序|app/i.test(s);
-  const hasFeature = /(led|blink|闪烁|传感器|电机|屏幕|显示屏|wifi|蓝牙|串口|按键|开关|功能|爬虫|抓取|游戏|计算器|todo|待办|hello|打印|控制|遥控)/.test(s);
+  // 2026-12-01 补 esp32/esp8266（用户最常用芯片名代指框架）+ i 标志兼容大小写
+  const hasFramework = /arduino\s*(框架)?|esp32|esp8266|esp-idf|idf\s*原生|stm32|单片机|platformio|micropython|python\s*项目|node\.?js|javascript|vue|react|前端|后端|网站|网页|小程序|app/i.test(s);
+  // 2026-12-01：hasFeature 加 i 标志——「WiFi」「LED」大写漏匹配（同 hasFramework 的坑）
+  const hasFeature = /(led|blink|闪烁|传感器|电机|屏幕|显示屏|wifi|蓝牙|串口|按键|开关|功能|爬虫|抓取|游戏|计算器|todo|待办|hello|打印|控制|遥控)/i.test(s);
   // 需求已足够具体（明确框架且明确功能）→ 不澄清
   if (hasFramework && hasFeature) return null;
   const questions = [];
