@@ -9643,14 +9643,17 @@ function detectClarification(input) {
   const s = String(input || '').trim();
   // 2026-12-01 修复：先排除问答/否定意图，避免「什么是变量」「不要写代码」被误判成创建需求。
   // 原判定「写.{0,14}代码」会命中「不要写代码」→ 弹出「开发框架/项目功能」澄清卡，答非所问。
-  if (/(什么是|是什么|什么意思|解释|为什么|怎么用|如何使用|区别|原理|定义|举个例子|讲讲|说说)/.test(s)) return null;
+  // 2026-12-01：补充追问模式——「我刚才让你写的程序是…」「多久/多长时间」是对话追问，不是新建需求
+  if (/(什么是|是什么|什么意思|解释|为什么|怎么用|如何使用|区别|原理|定义|举个例子|讲讲|说说|多久|多长时间|刚才|记得吗|是不是|对吗)/.test(s)) return null;
   if (/(不要|不用|不需要|别|禁止|无需).{0,8}(写|生成|创建|改|输出|修改).{0,8}(代码|程序|文件|项目|工程)/.test(s)) return null;
   // 需要创建项目/程序，或点名开发板
   const wantCreate = /(写|创建|开发|做一个|帮我|需要|开始|搞一个).{0,14}(项目|程序|软件|应用|代码|工程)/.test(s)
     || /用(esp32|arduino|stm32|单片机|开发板)/.test(s)
     || /(esp32|arduino|stm32).{0,6}(项目|程序|开发|写)/.test(s);
   if (!wantCreate) return null;
-  const hasFramework = /arduino\s*(框架)?|esp-idf|idf\s*原生|stm32\s*库|platformio|micropython|python\s*项目|node\.?js|javascript|vue|react|前端|后端|网站|网页|小程序|app/.test(s);
+  // 2026-12-01 修复：加 i 标志——用户常写「Arduino」大写，原正则小写 arduino 匹配不到，
+  // 导致「写一个Arduino程序让LED闪烁」明明框架+功能都明确了还弹「开发框架」澄清卡，卡死对话。
+  const hasFramework = /arduino\s*(框架)?|esp-idf|idf\s*原生|stm32\s*库|platformio|micropython|python\s*项目|node\.?js|javascript|vue|react|前端|后端|网站|网页|小程序|app/i.test(s);
   const hasFeature = /(led|blink|闪烁|传感器|电机|屏幕|显示屏|wifi|蓝牙|串口|按键|开关|功能|爬虫|抓取|游戏|计算器|todo|待办|hello|打印|控制|遥控)/.test(s);
   // 需求已足够具体（明确框架且明确功能）→ 不澄清
   if (hasFramework && hasFeature) return null;
