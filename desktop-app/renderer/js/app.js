@@ -8133,8 +8133,13 @@ class AgentRunner {
       // ===== 2026-09-15 对齐参考基线：给最后一条 assistant message 补元数据 =====
       const lastAsst = [...this.messages].reverse().find(m => m.role === 'assistant');
       if (lastAsst) {
-        lastAsst.startedAt = runStartedAt;
-        lastAsst.durationMs = Date.now() - runStartedAt;
+        // 2026-11-30 修复：原来引用 runStartedAt（定义在 sendMessage 方法 6711 行），
+        // 这里在 finally 块是另一个作用域，运行时抛 ReferenceError 导致会话元数据/持久化中断。
+        // 改为从本轮 user 消息的 startedAt 取（6712 行已存入）。
+        const firstUser = [...this.messages].reverse().find(m => m.role === 'user');
+        const startedAt = firstUser && firstUser.startedAt ? firstUser.startedAt : (lastAsst.startedAt || Date.now());
+        lastAsst.startedAt = startedAt;
+        lastAsst.durationMs = Date.now() - startedAt;
         lastAsst.usage = this.usageAcc || null;
         lastAsst.thinking = this.thinkingAcc || null;
       }
@@ -11330,11 +11335,16 @@ function bindEvents() {
   // ============ 活动栏按钮 ============
   document.querySelectorAll('.activity-btn').forEach(item => {
     item.addEventListener('click', () => {
-      // 2026-11-23 修复：插件工具链按钮同时带 activity-btn + plugin-activity-btn，
-      // 两个 click handler 会打架——这个通用 handler 会隐藏所有侧栏面板并显示文件树，
-      // 覆盖掉 11578 的插件专用处理，导致 9 个工具链按钮点了没反应。
-      // 插件按钮交给 plugin-activity-buttons 容器委托的 handler 处理，这里直接跳过。
-      if (item.classList.contains('plugin-activity-btn')) return;
+      // 2026-11-24 修复：插件工具链按钮同时带 activity-btn + plugin-activity-btn。
+      // 之前让通用 handler 跳过、指望 #plugin-activity-buttons 的容器委托处理，
+      // 但实测那个委托 handler 没绑上（点击无异常也无弹窗），按钮成了摆设。
+      // 改为在这里直接处理：打开插件详情/视图，然后 return（不走下面的侧栏面板切换）。
+      if (item.classList.contains('plugin-activity-btn')) {
+        document.querySelectorAll('.activity-btn').forEach(i => i.classList.remove('active'));
+        item.classList.add('active');
+        openPluginActivityView(item.dataset.pluginId || '');
+        return;
+      }
       document.querySelectorAll('.activity-btn').forEach(i => i.classList.remove('active'));
       item.classList.add('active');
       const panel = item.dataset.panel;
@@ -11578,6 +11588,8 @@ function bindEvents() {
     const pid = String(viewKey || '').split(':')[0];
     if (pid) showPluginDetail(pid);
   }
+  // 2026-11-24：暴露给全局委托使用（工具链按钮动态渲染，绑定时的 querySelectorAll 抓不到）
+  window.__openPluginActivityView = openPluginActivityView;
   const _pab = document.getElementById('plugin-activity-buttons');
   if (_pab) {
     _pab.addEventListener('click', (e) => {
@@ -20419,6 +20431,19 @@ function bindEvents() {
     };
     document.addEventListener('click', gateLogin, true);   // 捕获阶段，先于业务 handler
     document.addEventListener('input', gateLogin, true);   // 输入框输入也拦
+
+    // 2026-11-24：工具链按钮动态渲染，绑定时的 querySelectorAll 抓不到它们；
+    // #plugin-activity-buttons 的容器委托实测也没生效。这里用 document 级委托兜底，
+    // 点任意 .plugin-activity-btn 都打开对应插件详情/视图。
+    document.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest && e.target.closest('.plugin-activity-btn');
+      if (!btn) return;
+      if (window.__openPluginActivityView) {
+        document.querySelectorAll('.activity-btn').forEach(i => i.classList.remove('active'));
+        btn.classList.add('active');
+        window.__openPluginActivityView(btn.dataset.pluginId || '');
+      }
+    });
     // 启动检查：登录门禁（2026-11-23 改为「不强制首屏遮罩」）
     // 产品决策仍是「用本地也要登录」，但不再一进来就用全屏遮罩挡死界面：
     // 保留 logged-out 标记，界面完整可见；点任意功能（按钮/输入框/链接）时才弹登录遮罩。
