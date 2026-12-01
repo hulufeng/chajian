@@ -5144,6 +5144,18 @@ function parsePlanSteps(planText) {
 // ============ 真实 AI 客户端（RealAIClient）============
 // 支持 DeepSeek / Ollama / 自定义 OpenAI 兼容 API
 // 通过系统提示词引导 AI 输出 <|tool_calls|> 格式的工具调用
+
+// 2026-12-01：知识问答判定（系统提示词精简 + 不暴露写码工具，两处共用同一判定避免行为漂移）
+function isKnowledgeQuestion(input) {
+  const q = String(input || '');
+  // 明确说「不要写代码」→ 一律问答，即使后面出现「代码」二字
+  const negatesCode = /(不要|不用|不需要|别|禁止|无需).{0,8}(写|生成|创建|改|输出|修改).{0,8}(代码|程序|文件|项目|工程)/.test(q);
+  // 明确的写码动作优先（即使含「为什么/怎么」也是任务，如「为什么编译失败，帮我修一下」）
+  const hasCodeTask = !negatesCode && /(写|改|创建|生成|修复|实现|添加|编译|烧录|上传|覆盖|替换|删除).{0,10}(代码|程序|功能|项目|文件|固件|脚本|模块)|(代码|程序|项目|固件).{0,10}(写|改|创建|生成|修复|编译|烧录)/.test(q);
+  const isQuestion = negatesCode || /(什么是|是什么|什么意思|解释|为什么|怎么用|如何使用|区别|原理|定义|举个例子|讲讲|说说)/.test(q);
+  return isQuestion && !hasCodeTask;
+}
+
 class RealAIClient {
   constructor() {
     this.config = null;
@@ -5167,6 +5179,15 @@ class RealAIClient {
   }
 
   _buildSystemPrompt(useNativeTools = false, userInput = '') {
+    // 2026-12-01 优化：知识问答走精简提示词——不注入项目代码样本、不注入强制写码规则。
+    // 本地小模型遵循长提示词能力弱，把 2000 字 Arduino 代码 + 「必须输出代码块」一起喂进去，
+    // 会导致「什么是变量」也被答成 Arduino 代码。问答只需简短人类式回答。
+    if (isKnowledgeQuestion(userInput)) {
+      return `你是 BubaiCode（代码实验室）的 AI 助手。
+用户本轮是在提问/咨询，不是让你写代码。请用简体中文、自然语言直接回答问题：简洁、准确、就事论事。
+严格禁止：输出任何代码块、使用 markdown 代码围栏、声称已创建或修改文件、调用任何工具。
+即使当前打开了某个项目，也不要提及项目文件、不要把回答变成编程任务。`;
+    }
     const allDefs = TOOL_DEFS.concat(window.PluginSystem ? window.PluginSystem.allToolsForProject(state.projectType) : [], MCP_TOOL_DEFS);
     const toolList = allDefs.map(t => {
       const params = t.parameters?.properties ? Object.entries(t.parameters.properties).map(([k, v]) =>
@@ -5258,19 +5279,19 @@ class RealAIClient {
         mainFileHint = `当前项目主文件: ${inoFiles[0]}。写代码时优先覆盖此文件，不要创建新的 .py 或其他格式文件。`;
         const cur = state.files[inoFiles[0]]?.content;
         if (cur && cur.trim().length > 0) {
-          mainFileHint += `\n主文件当前内容（供参考，可直接修改后整体输出）:\n${cur.slice(0, 2000)}`;
+          mainFileHint += `\n主文件当前内容（仅供写码任务参考；知识问答禁止据此输出代码）:\n${cur.slice(0, 500)}`;
         }
       } else if (projectType === 'python' && pyFiles.length > 0) {
         mainFileHint = `当前项目主文件: ${pyFiles[0]}。写代码时优先覆盖此文件。`;
         const cur = state.files[pyFiles[0]]?.content;
         if (cur && cur.trim().length > 0) {
-          mainFileHint += `\n主文件当前内容（供参考，可直接修改后整体输出）:\n${cur.slice(0, 2000)}`;
+          mainFileHint += `\n主文件当前内容（仅供写码任务参考；知识问答禁止据此输出代码）:\n${cur.slice(0, 500)}`;
         }
       } else if (projectType === 'node' && jsFiles.length > 0) {
         mainFileHint = `当前项目主文件: ${jsFiles[0]}。写代码时优先覆盖此文件。`;
         const cur = state.files[jsFiles[0]]?.content;
         if (cur && cur.trim().length > 0) {
-          mainFileHint += `\n主文件当前内容（供参考，可直接修改后整体输出）:\n${cur.slice(0, 2000)}`;
+          mainFileHint += `\n主文件当前内容（仅供写码任务参考；知识问答禁止据此输出代码）:\n${cur.slice(0, 500)}`;
         }
       }
     }
@@ -5338,8 +5359,12 @@ ${skillsSection}
 ${formatSection}
 
 ## 规则
+0. **首先判断本轮意图（最高优先级，优先于以下所有规则）**：
+   - 【问答任务】用户提问、咨询、解释概念、分析代码、询问原因或闲聊（如"什么是X""怎么用""为什么""解释一下""这段代码做什么"）：直接用中文自然语言回答，**禁止输出任何代码块、禁止调用 write_file/create_project 等写文件工具、禁止声称已修改文件**。下面所有"必须输出代码/覆盖主文件"的规则仅对写码任务生效，对问答任务一律不适用。
+   - 【写码任务】只有用户明确要求编写、修改、创建、生成代码或实现某个功能时，才执行下面的强制写码规则。
+   - 判断依据是用户本条消息的措辞，**与当前打开的项目类型无关**：即使打开着 Arduino 项目，问"什么是变量"仍是问答任务，不是写码任务。
 1. 先思考再行动，需要看文件就用 read_file，需要写文件就用 write_file
-2. **生成代码时必须把完整代码交给用户**：优先使用 write_file 工具创建文件（文件会自动在中间编辑器打开）；**如果工具调用不可用或无法输出工具调用格式，直接在回复中输出完整代码块**（用 \`\`\`ino、\`\`\`cpp、\`\`\`py、\`\`\`js 等语言标注），系统会自动把代码块创建为文件并在中间编辑器打开。两种方式任选其一，**不要只输出思路文字而省略代码**；写完文件后用简短中文说明做了什么。**绝对禁止只说"让我先查看项目文件""让我先读取""我先看看""现在我来编写""现在直接覆盖"这类话就结束回复**——如果写了这类过渡句，必须在该句之后立即输出完整代码块；要么直接调用工具，要么直接输出代码块，你必须一次完成整个任务，不能半途而废。**绝对禁止输出项目模板自带的空 setup()/loop() 骨架当作完成任务**——必须写出包含完整业务逻辑、引脚定义、头文件引用的可编译代码。参考最小完整示例（Arduino LED 闪烁）：
+2. **【写码任务时】生成代码时必须把完整代码交给用户**：优先使用 write_file 工具创建文件（文件会自动在中间编辑器打开）；**如果工具调用不可用或无法输出工具调用格式，直接在回复中输出完整代码块**（用 \`\`\`ino、\`\`\`cpp、\`\`\`py、\`\`\`js 等语言标注），系统会自动把代码块创建为文件并在中间编辑器打开。两种方式任选其一，**不要只输出思路文字而省略代码**；写完文件后用简短中文说明做了什么。**绝对禁止只说"让我先查看项目文件""让我先读取""我先看看""现在我来编写""现在直接覆盖"这类话就结束回复**——如果写了这类过渡句，必须在该句之后立即输出完整代码块；要么直接调用工具，要么直接输出代码块，你必须一次完成整个任务，不能半途而废。**绝对禁止输出项目模板自带的空 setup()/loop() 骨架当作完成任务**——必须写出包含完整业务逻辑、引脚定义、头文件引用的可编译代码。参考最小完整示例（Arduino LED 闪烁）：
 \`\`\`ino
 #define LED_PIN 2
 
@@ -5358,16 +5383,16 @@ void loop() {
 }
 \`\`\`
 当用户要求的功能（如 WiFi/传感器/电机/屏幕）比示例复杂时，输出功能对应的完整代码（含所需 #include、引脚宏定义、全局对象、setup 初始化、loop 主逻辑），不要截断为示例。项目越完整越好：能编译通过、能烧录运行是硬标准。
-3. **必须根据项目类型使用正确的文件格式和扩展名**：Arduino 项目用 .ino（C/C++），Python 项目用 .py，Node.js 项目用 .js。禁止在 Arduino 项目中生成 Python 代码或 .py 文件；**Arduino 项目的代码块必须用 \`\`\`ino 标注（禁止 \`\`\`cpp 或 \`\`\`c），否则代码不会被 Arduino 编译**
-4. **优先覆盖项目已有的主文件**，不要创建多个重复文件（如 main_1.py、main_2.py）。如果项目已有主文件，直接覆盖它
+3. **【写码任务时】必须根据项目类型使用正确的文件格式和扩展名**：Arduino 项目用 .ino（C/C++），Python 项目用 .py，Node.js 项目用 .js。禁止在 Arduino 项目中生成 Python 代码或 .py 文件；**Arduino 项目的代码块必须用 \`\`\`ino 标注（禁止 \`\`\`cpp 或 \`\`\`c），否则代码不会被 Arduino 编译**
+4. **【写码任务时】优先覆盖项目已有的主文件**，不要创建多个重复文件（如 main_1.py、main_2.py）。如果项目已有主文件，直接覆盖它
 5. 调用工具后等待结果，根据结果决定下一步
 6. 如果不需要工具，直接用自然语言回复
 7. 代码要完整可运行，不要省略关键部分
 8. 用中文回复用户
-8.5 **本地模型简化流程（重要）**：如果你是本地小模型，工具调用能力有限，可以**直接输出代码块**（用 \`\`\`ino、\`\`\`py、\`\`\`js 等语言标注），系统会自动：① 创建对应类型的项目（Arduino/Python/Node）② 把代码块保存为正确格式的文件并在中间编辑器打开 ③ 自动编译验证。你只需专注输出正确、完整、可编译的代码，不需要调用 create_project/write_file/compile 等工具。编译失败时系统会把错误信息发给你，你直接输出修复后的完整代码块即可。
+8.5 **【写码任务时】本地模型简化流程（重要）**：如果本轮是写码任务，且你是本地小模型，工具调用能力有限，可以**直接输出代码块**（用 \`\`\`ino、\`\`\`py、\`\`\`js 等语言标注），系统会自动：① 创建对应类型的项目（Arduino/Python/Node）② 把代码块保存为正确格式的文件并在中间编辑器打开 ③ 自动编译验证。你只需专注输出正确、完整、可编译的代码，不需要调用 create_project/write_file/compile 等工具。编译失败时系统会把错误信息发给你，你直接输出修复后的完整代码块即可。**注意：问答任务不适用本条，禁止输出代码块。**
 9. **支持合法的爬虫、数据采集和自动化测试开发**：对于用户有合法授权或公开数据的采集需求，应提供完整可运行的代码实现（requests/httpx/BeautifulSoup/Scrapy/Playwright 等），同时提醒用户遵守 robots.txt、平台条款和相关法律法规；不要因"爬虫"关键词直接拒绝
 10. 涉及账号密码时，提醒用户通过环境变量或配置文件管理敏感信息，不要硬编码在代码中
-11. **需求模糊时先询问用户**：当用户需求存在多个合理实现方向（如开发框架选择、功能范围、技术方案取舍）且缺少关键信息时，优先调用 ask_user 工具向用户提问（给出 2-4 个具体可选的选项），等收到用户回答后再继续；不要擅自替用户做重大技术选型。只有当选项确实不重要或用户明确说"随便/你决定"时才自行决策。询问一次即可，不要连环追问
+11. **【写码任务时】需求模糊时先询问用户**：当用户需求存在多个合理实现方向（如开发框架选择、功能范围、技术方案取舍）且缺少关键信息时，优先调用 ask_user 工具向用户提问（给出 2-4 个具体可选的选项），等收到用户回答后再继续；不要擅自替用户做重大技术选型。**问答任务禁止调用 ask_user，直接回答即可。**只有当选项确实不重要或用户明确说"随便/你决定"时才自行决策。询问一次即可，不要连环追问
 12. **任务完成收尾时输出文档式总结**：当任务执行完毕（写完代码并通过/尝试过验证）需要给出最终答复时，不要只写一句"已完成"，用清晰的 Markdown 文档式总结输出，包含以下区块（按需取舍，有则必写）：
 - **项目结构**：用代码块树形展示创建/修改的文件
 - **功能特性**：用表格列出实现了哪些功能及说明
@@ -6037,12 +6062,26 @@ void loop() {
       // qwen3.5:9b 思考占满预算后正文被截断（长代码切断）+ 修复轮空输出。
       // ollama 同样是本地模型，需要更大输出预算。
       const isLocalCfg = (this.config && this.config.ai && (this.config.ai.provider === 'local' || this.config.ai.provider === 'ollama'));
+      // 2026-12-01 优化：知识问答不暴露写码工具，从根上杜绝「问什么是变量却写了个 main.py」。
+      // 本地小模型遵循提示词能力弱，光靠「不要写代码」的规则约束不可靠——直接不给工具。
+      const lastUserText = (() => {
+        for (let i = chatMessages.length - 1; i >= 0; i--) {
+          if (chatMessages[i] && chatMessages[i].role === 'user') {
+            const c = chatMessages[i].content;
+            return String(Array.isArray(c) ? c.filter(p => p && p.type === 'text').map(p => p.text).join('') : (c || ''));
+          }
+        }
+        return '';
+      })();
+      const isQ = isKnowledgeQuestion(lastUserText);
+      // 问答轮次：禁止代码块自动落盘（否则本地小模型任性输出的代码会被写成文件）
+      window.__qaNoCodeApply = isQ;
       window.BubaiCode.ai.chatStream({
         runId,
         messages: chatMessages,
         temperature: 0.3,
         maxTokens: isLocalCfg ? 16384 : 8192,  // 本地思考流：思考+正文需要更大预算（9B 长代码需 16K）
-        tools: this._buildToolDefs()
+        tools: isQ ? [] : this._buildToolDefs()
       }).catch((e) => {
         if (!settled) { settled = true; cleanup(); resolve({ ok: false, error: e.message || String(e) }); }
       });
@@ -7335,7 +7374,12 @@ class AgentRunner {
         // 用户已通过澄清卡片选定框架+功能，模型仍输出纯文本（反问/承诺句/思路）即视为未完成任务。
         // 本地 7B 模型常用陈述句反问（"请提供更多详细信息。"无问号）绕过 asksUser 检测，
         // 因此此闸门不依赖问句特征：只要 _expectingCodeAfterProject 且本轮无代码块、无工具调用 → 强制重写代码。
-        if (this._expectingCodeAfterProject && !hasCodeBlock && (this.forceCodeNudges || 0) < 3) {
+        // 2026-12-01 修复：知识问答轮次不走强制写码闸。
+        // 原逻辑 _expectingCodeAfterProject 一旦为真（创建过项目）就长期保持，
+        // 导致后续「什么是变量」这类纯问答也被塞入「请立即输出完整代码」的系统提示，
+        // 逼本地模型在正确答案后面补一段代码——这是答非所问的真正根因。
+        if (this._expectingCodeAfterProject && !hasCodeBlock && (this.forceCodeNudges || 0) < 3
+          && !isKnowledgeQuestion(userInput)) {
           this.forceCodeNudges = (this.forceCodeNudges || 0) + 1;
           this.messages.push({ role: 'assistant', content: finalText });
           let mainFile = '';
@@ -8905,6 +8949,9 @@ function extractCodeBlocks(text, onlyClosed) {
 }
 
 function autoApplyCodeBlocks(text, agent) {
+  // 2026-12-01：知识问答轮次不落盘代码块（本地小模型即使被要求「不要写代码」仍会输出代码，
+  // 客户端自动落盘会把「什么是变量」变成新建 main.py）。由 _streamChat 按本轮意图设置。
+  if (window.__qaNoCodeApply) return [];
   const a = agent || state.agent;
   if (!text || text.length < 80) return [];
   const created = [];
@@ -9594,6 +9641,10 @@ function genProjectName(input) {
 // 需求澄清检测：第一轮创建类需求且未明确框架/功能 → 返回待问问题组
 function detectClarification(input) {
   const s = String(input || '').trim();
+  // 2026-12-01 修复：先排除问答/否定意图，避免「什么是变量」「不要写代码」被误判成创建需求。
+  // 原判定「写.{0,14}代码」会命中「不要写代码」→ 弹出「开发框架/项目功能」澄清卡，答非所问。
+  if (/(什么是|是什么|什么意思|解释|为什么|怎么用|如何使用|区别|原理|定义|举个例子|讲讲|说说)/.test(s)) return null;
+  if (/(不要|不用|不需要|别|禁止|无需).{0,8}(写|生成|创建|改|输出|修改).{0,8}(代码|程序|文件|项目|工程)/.test(s)) return null;
   // 需要创建项目/程序，或点名开发板
   const wantCreate = /(写|创建|开发|做一个|帮我|需要|开始|搞一个).{0,14}(项目|程序|软件|应用|代码|工程)/.test(s)
     || /用(esp32|arduino|stm32|单片机|开发板)/.test(s)
@@ -9896,11 +9947,13 @@ function ensureAgent(pSessionId) {
         renderStreamBubble(currentAIBubble, content);
         
         // ===== 实时检测代码块并更新编辑器（对齐 trae：边生成边展示）=====
+        // 2026-12-01：知识问答轮次不落盘（同 autoApplyCodeBlocks）；不用 return 以免跳过后续收尾逻辑
         const codeLangs = ['cpp', 'c', 'c++', 'python', 'py', 'ino', 'javascript', 'js', 'typescript', 'ts', 'java', 'go', 'rust', 'rs', 'html', 'css', 'arduino', 'markdown', 'md', 'json', 'yaml', 'yml', 'sh', 'bash'];
         const extMap = { cpp: 'cpp', 'c': 'c', 'c++': 'cpp', python: 'py', py: 'py', ino: 'ino', javascript: 'js', js: 'js', typescript: 'ts', ts: 'ts', java: 'java', go: 'go', rust: 'rs', rs: 'rs', html: 'html', css: 'css', arduino: 'ino', markdown: 'md', md: 'md', json: 'json', yaml: 'yml', yml: 'yml', sh: 'sh', bash: 'sh' };
         
         // 1. 检测已完成的代码块（有开始和结束标记；仅闭合块，未闭合等流结束由 autoApplyCodeBlocks 兜底）
-        const blocks = extractCodeBlocks(content, true);
+        // 2026-12-01：问答轮次不触发代码块落盘
+        const blocks = window.__qaNoCodeApply ? [] : extractCodeBlocks(content, true);
         let idx = 0;
         for (const block of blocks) {
           if (!streamCodeBlocks.has('completed_' + idx)) {
@@ -9961,7 +10014,7 @@ function ensureAgent(pSessionId) {
         
         // 2. 检测未完成的代码块（只有开始标记，没有结束标记）- 实现边生成边展示
         // 只取"最后一个未闭合块"（extractCodeBlocks 按围栏行配对，已闭合块不会被误当 partial）
-        const _allBlocks = extractCodeBlocks(content, false);
+        const _allBlocks = window.__qaNoCodeApply ? [] : extractCodeBlocks(content, false);
         const lastBlock = _allBlocks.length ? _allBlocks[_allBlocks.length - 1] : null;
         if (lastBlock && !lastBlock.closed) {
           const lang = lastBlock.lang;
@@ -10270,6 +10323,8 @@ ${outText || errText}
 要求：根因分析要具体；修改要最小化；不要猜测文件内容，一律先 read_file。`;
 
     // 使用独立诊断代理（每次诊断全新上下文，不污染主对话，避免残留旧结论）
+    // 2026-12-01：诊断修复是写码任务，复位问答标记避免被上一轮问答残留影响
+    window.__qaNoCodeApply = false;
     const diagAgent = new AgentRunner({
       mode: 'default',
       onStream: ({ content, done }) => {
