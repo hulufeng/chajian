@@ -7042,9 +7042,24 @@ body.cb-compact .work-status-msg { display: none !important; }
 /* --- AI 折叠头（已工作 Ns / N 步）：完全隐藏 --- */
 body.cb-compact .chat-ai-head { display: none !important; }
 
-/* --- 操作条：hover 浮现 --- */
+/* --- 操作条：hover 浮现（2026-12-01 重做：原来是三个裸图标按钮，无背景无间距，很丑）--- */
+.chat-ai-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; min-height: 28px; }
+.chat-ai-actions__group { display: inline-flex; align-items: center; gap: 2px; }
+.chat-ai-act {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0;
+  border: 1px solid transparent !important; border-radius: 6px;
+  background: transparent !important; color: var(--text-tertiary, #8b8b8b);
+  cursor: pointer; transition: background .15s, color .15s, border-color .15s;
+}
+.chat-ai-act .icon { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.6; }
+.chat-ai-act:hover { background: var(--surface-2, #2a2d31) !important; border-color: var(--border-color, #3a3d42) !important; color: var(--text-primary, #e6e6e6); }
+.chat-ai-act[data-act="delete"]:hover { color: var(--error, #ef4444); border-color: rgba(239,68,68,.35) !important; }
+.chat-ai-act:active { transform: scale(.94); }
+.chat-ai-act:focus-visible { outline: 2px solid var(--primary, #2563eb); outline-offset: 1px; }
 body.cb-compact .chat-ai-actions { opacity: 0 !important; transition: opacity .15s !important; margin-top: 4px !important; }
-body.cb-compact .chat-message.ai:hover .chat-ai-actions { opacity: .8 !important; }
+body.cb-compact .chat-message.ai:hover .chat-ai-actions,
+body.cb-compact .chat-ai-actions:focus-within { opacity: 1 !important; }
 body.cb-compact .chat-ai-meta { color: var(--text-tertiary) !important; font-size: 10.5px !important; }
 
 /* --- 代码块：深色卡 --- */
