@@ -5414,6 +5414,11 @@ void loop() {
   _buildMessages(userInput, messages, useNativeTools) {
     const systemPrompt = this._buildSystemPrompt(useNativeTools, userInput);
     const chatMessages = [{ role: 'system', content: systemPrompt }];
+    // 2026-12-02：知识问答轮次剥离历史 assistant 消息里的代码块。
+    // 实测「用一句话解释变量，不要写代码」仍蹦出 `int ledPin=13;`——精简 system prompt
+    // 判定正确，但历史 assistant 里有 Arduino 代码被原样带上，模型模仿历史风格。
+    // 问答只需对话文字上下文，不需要历史代码；写码轮次不剥离（要保留代码上下文）。
+    const isQA = isKnowledgeQuestion(userInput);
 
     if (Array.isArray(messages)) {
       for (const m of messages) {
@@ -5439,6 +5444,10 @@ void loop() {
             chatMessages.push({ role: 'user', content: m.content || '' });
           }
         } else if (m.role === 'assistant') {
+          // 2026-12-02：知识问答轮次跳过历史 assistant 消息——里面可能含裸代码行（如
+          // `int ledPin=13;` 无 ``` 围栏），剥围栏抓不到，模型仍会模仿。问答是独立的，
+          // 只需 user 历史作上下文，不需要 AI 之前的代码回答。写码轮次正常保留。
+          if (isQA) continue;
           // 保留 assistant 消息的 content 和 tool_calls
           const msg = { role: 'assistant', content: m.content || '' };
           if (m.tool_calls && m.tool_calls.length > 0) {
@@ -5454,6 +5463,8 @@ void loop() {
           }
           chatMessages.push(msg);
         } else if (m.role === 'tool') {
+          // 2026-12-02：问答轮次跳过历史工具结果（可能含代码输出）
+          if (isQA) continue;
           // 使用正确的 tool 角色，保留 tool_call_id
           const msg = { role: 'tool', content: m.content || '' };
           if (m.tool_call_id) msg.tool_call_id = m.tool_call_id;
@@ -7407,8 +7418,15 @@ class AgentRunner {
         //（autoApplyCodeBlocks 会自动落盘），用一次性标志 _planExecNudged 防死循环。
         const _lastUserMsg = [...this.messages].reverse().find(m => m.role === 'user');
         const isSystemInjectedTurn = !!(_lastUserMsg && /^（系统/.test(String(_lastUserMsg.content || '').trim()));
-        if (this.planApproved && !hasCodeBlock && !this._planExecNudged && !isSystemInjectedTurn) {
-          this._planExecNudged = true;
+        // 2026-12-02 修复：区分两种系统注入轮——
+        // ①验证/总结轮（含"编译结果/验证/总结"）→ 保持豁免（防总结轮误触发 stuck 死循环）
+        // ②强制写码 nudge 轮（含"你已获执行授权"）→ **不豁免**！原来两者共用豁免，
+        //   导致 nudge 后的轮次全部失去 nudge/收尾保护，qwen3-8b 幻觉声称（0工具0代码）连跑 20 轮假死（实测复现）。
+        const isVerifySummaryTurn = isSystemInjectedTurn && /编译结果|验证|总结/.test(String(_lastUserMsg && _lastUserMsg.content || ''));
+        // 2026-12-02：从一次性 nudge 改为最多 2 次——实测 qwen3-8b 对单次催促仍返回空/继续幻觉声称，
+        // 原逻辑 nudge 一次后放任后续轮次空转（20轮×60s=20分钟假死）。2 次后由下方空产出收尾兜底。
+        if (this.planApproved && !hasCodeBlock && (this._planExecNudges || 0) < 2 && !isVerifySummaryTurn) {
+          this._planExecNudges = (this._planExecNudges || 0) + 1;
           this.messages.push({ role: 'assistant', content: finalText });
           let mainFile = ''; let codeLang = 'python';
           if (state.projectPath && state.files) {
@@ -7420,6 +7438,12 @@ class AgentRunner {
             else if (js) { mainFile = js; codeLang = 'js'; }
           }
           if (!mainFile) mainFile = (state.projectType === 'python' ? 'src/main.py' : state.projectType === 'node' ? 'src/main.js' : 'src/main.ino');
+          // 2026-12-02 修复：codeLang 必须跟随 mainFile 扩展名——原来默认 'python'，
+          // 而 mainFile 兜底是 src/main.ino，导致 Arduino 项目被要求"用 ```python 标注"（实测会话已复现）。
+          if (/\.ino$/i.test(mainFile)) codeLang = 'ino';
+          else if (/\.c(pp)?$/i.test(mainFile)) codeLang = 'cpp';
+          else if (/\.py$/i.test(mainFile)) codeLang = 'py';
+          else if (/\.js$/i.test(mainFile)) codeLang = 'js';
           this.messages.push({ role: 'user', content: `（系统提示：你已获执行授权，但刚才的回复没有产出任何代码或工具调用。请立即按计划输出完整的 ${mainFile} 代码，用 \`\`\`${codeLang} 标注。回复必须以 \`\`\`${codeLang} 开头、以 \`\`\` 结尾，中间只放代码，不要任何解释或过渡句。）` });
           this._stream('\n[系统] 已批准但未检测到代码产出，正在强制生成完整代码...\n', false);
           continue;
@@ -8164,6 +8188,35 @@ class AgentRunner {
 
       // 工具调用轮结束：将工具结果反馈给模型，进入下一轮生成最终总结（对齐用户预期：读文件后要有总结）
       fileChangeTracker.endTurn(this.trackerSession || 'default');
+      // 2026-12-02 修复：空产出轮保护——模型连续返回空内容且无工具调用、无代码块时，
+      // 不能 continue 空转烧 token（实测 qwen3-8b 计划批准后空回复连跑 20 轮=10 分钟假死，
+      // UI 永远"正在执行中"、文件从未写入）。连续 2 轮空产出 → 立即收尾并如实告知。
+      // 2026-12-02 二次修复：覆盖"幻觉声称"场景——AI 口头说"已生成并保存 xxx"（内容非空）
+      // 但 0 工具调用 + 0 代码块，同样是无实质产出；2 次 nudge 后仍如此 → 强制收尾。
+      if (this.planApproved && !isVerifySummaryTurn && !result.toolCalls.length && !hasCodeBlock && (this._planExecNudges || 0) >= 2) {
+        this._stream('\n[系统] AI 多次尝试后仍未产出代码（回复为空或仅口头声称完成，均无实际文件写入），已停止本轮任务。\n', false);
+        this._stream('⚠️ 任务未完成：没有实际写入任何文件。请重试，或在模型选择器换用其他模型后再试。\n', false);
+        this._emitDiffSummary();
+        this._emitWorkStatus('done');
+        _timeoutGuard.disarm();
+        return;
+      }
+      if (!result.toolCalls.length && !hasCodeBlock && String(result.content || '').trim().length < 10) {
+        this._noOutputRounds = (this._noOutputRounds || 0) + 1;
+        if (this._noOutputRounds >= 2) {
+          this._noOutputRounds = 0;
+          this._stream('\n[系统] AI 连续两轮没有有效输出（空回复，未产生代码或工具调用），已停止本轮任务。\n', false);
+          this._stream('⚠️ 任务未完成：没有实际写入任何文件（AI 之前提到"已生成/已保存"的话没有真实对应操作）。请重试，或在模型选择器换用其他模型后再试。\n', false);
+          this._emitDiffSummary();
+          this._emitWorkStatus('done');
+          _timeoutGuard.disarm();
+          return;
+        }
+        this.messages.push({ role: 'user', content: '（系统提示：你上一条回复是空的，没有任何实际内容。请立即输出完整代码：用正确的代码围栏标注——Arduino 项目用 ```ino，ESP-IDF 用 ```c，Python 用 ```py，Node.js 用 ```js。只输出代码本身，不要任何解释、道歉或过渡句。）' });
+        this._stream('\n[系统] AI 返回了空内容，正在重新请求...\n', false);
+        continue;
+      }
+      this._noOutputRounds = 0;
       continue;
     }
     // ===== 工作状态条：循环自然结束（达到轮次上限）收尾 =====
