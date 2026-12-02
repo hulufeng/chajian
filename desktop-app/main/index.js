@@ -532,6 +532,15 @@ function gatewayAvailable(aiCfg) {
   return !!resolveGatewayAuth(aiCfg || config.ai || {}).token;
 }
 
+// 2026-12-02 产品硬规则：软件必须登录才可用，本地模型也不例外。
+// UI 层的 gateLogin 只是第一层（拦正常点击）；这里是 main 进程兜底——
+// 任何绕过 UI 的调用（脚本/开发者工具/其他渲染代码）都必须被拒。
+// 判据：用户自己的网关 token（gatewayAuthCandidates 已排除内置兜底凭据）。
+function requireLoginForAI(aiCfg) {
+  return gatewayAuthCandidates(aiCfg || config.ai || {}).length > 0;
+}
+const AI_LOGIN_REQUIRED = { success: false, error: '请先登录 BubaiCode 账号后再使用 AI（本地模型同样需要登录）', loginRequired: true };
+
 // ============ IPC 接口 ============
 function setupIPC() {
   // 窗口控制
@@ -2793,6 +2802,8 @@ function setupIPC() {
   ipcMain.handle('ai:chat', async (_, options) => {
     const { messages, model, temperature = 0.7, maxTokens = 4096 } = options || {};
     const aiCfg = config.ai || {};
+    // 2026-12-02：必须登录才可用（本地模型也拦），main 进程兜底
+    if (!requireLoginForAI(aiCfg)) return AI_LOGIN_REQUIRED;
     const provider = AI_PROVIDERS[aiCfg.provider] || AI_PROVIDERS.deepseek;
     // 网关地址：用户设置 > 内置凭据里的地址 > 默认地址
     const gwBuiltinUrl = (aiCfg.provider === 'gateway') ? AI_PROVIDERS.gateway.baseURL : '';
@@ -3539,6 +3550,12 @@ function setupIPC() {
     const { runId = 'run_' + Date.now(), messages, model, temperature, maxTokens, tools } = options;
     const aiCfg = config.ai || {};
     activeAiStreams.delete(runId);
+    // 2026-12-02：必须登录才可用（本地模型也拦），main 进程兜底。
+    // 流式路径结果经事件推送，未登录时直接发 error 事件并拒绝。
+    if (!requireLoginForAI(aiCfg)) {
+      try { event.sender.send('ai:stream', { runId, type: 'error', error: AI_LOGIN_REQUIRED.error, loginRequired: true }); } catch (_) {}
+      return { success: false, error: AI_LOGIN_REQUIRED.error, loginRequired: true };
+    }
     // 异步执行，立即返回runId，结果经 ai:stream 事件推选
     (async () => {
       try {
