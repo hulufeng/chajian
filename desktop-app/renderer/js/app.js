@@ -6913,7 +6913,9 @@ class AgentRunner {
             }
           } catch (e) { addOutputLog('澄清后自动创建项目失败: ' + e.message, 'warn'); }
           const answerText = answers.join('\n');
-          this.messages.push({ role: 'user', content: `（用户回答）\n${answerText}${projectNote}\n\n请基于用户的选择继续执行任务。` });
+          // 2026-12-02 加强：明确告知选择已完整、禁止再反问——实测 qwen3-8b 收到选择后仍反问
+          // "你能否说明一下想要实现的功能？"（把用户已选的「LED 闪烁+串口输出」当成信息不足）
+          this.messages.push({ role: 'user', content: `（用户回答——这是完整的最终决定，信息已充分，禁止再询问或反问任何问题）\n${answerText}${projectNote}\n\n请立即基于以上选择直接执行任务：输出完整可运行的代码（用正确语言的代码块标注）。不要再要求用户补充说明。` });
           this._stream(`[用户选择]\n${answerText}${projectNote}\n`, false);
         } else {
           this.messages.push({ role: 'user', content: '（用户回答）用户选择：让 AI 自行决定\n\n请根据专业判断自行决策并继续执行任务。' });
@@ -7279,11 +7281,36 @@ class AgentRunner {
 
         // ===== 计划先行：模型输出了计划文本 → 展示计划并等待用户确认 =====
         if (this.planPending && !this.planApproved) {
+          // ===== 2026-12-02 修复：模型反问类回复不弹计划窗 =====
+          // 实测（qwen3-8b）：澄清卡提交选择后模型纯文本反问"你能否说明一下想要实现的功能？"，
+          // 该问句被 buildLocalPlan 强转成计划确认窗阻塞等待——用户想回答反问却被要求批准计划，流程错配。
+          // 正确流程：反问 → run 收尾（planPending 保持）→ 用户在输入框直接回答 → 新 run 视为已补充需求直接执行。
+          // ===== 用户已通过输入框回答过反问 → 视为已批准，直接执行 =====
+          if (this._planAskedUser) {
+            this._planAskedUser = false;
+            this.planApproved = true;
+            this.planPending = false;
+            this.messages.push({ role: 'system', content: '## 执行模式：计划已批准\n用户已补充说明需求，请直接开始执行：输出完整代码（用正确语言标注的代码块）或调用工具，不要再询问、不要再反问。' });
+            this._stream('已收到补充说明，开始执行...\n', false);
+            continue;
+          }
           // ===== 2026-09-14 修复：本地小模型不按"执行计划："格式输出时不再跳过计划窗 =====
           // 由客户端基于任务上下文生成确定性计划，弹窗确认后再执行，
           // 落实主打功能「智能任务规划，确认后精准推进执行」（用户点名要求实测）。
           const finalTextTrim = String(finalText || '').trim();
           const looksLikePlan = /执行计划|^\s*\d+[\.、:：)]|^\s*[-*•]|^\s*步骤/.test(finalTextTrim);
+          // 反问/澄清类判定：结尾问号或典型求澄清措辞 → 收尾等用户回答，不弹计划窗
+          const isAskingUser = /[?？]\s*$/.test(finalTextTrim)
+            || /(能否|请说明|请告诉我|请描述|请提供|想要什么|什么功能|具体需求|更多信息|哪些功能|说明一下)/.test(finalTextTrim.slice(-140));
+          if (!looksLikePlan && isAskingUser) {
+            this._planAskedUser = true;
+            this.messages.push({ role: 'assistant', content: finalText });
+            this._stream('', true);
+            this._emitDiffSummary();
+            this._emitWorkStatus('done');
+            _timeoutGuard.disarm();
+            return; // 收尾：反问显示在聊天里，用户直接在输入框回答
+          }
           if (!looksLikePlan) {
             this.messages.push({ role: 'assistant', content: finalText });
             this._stream('', true);
