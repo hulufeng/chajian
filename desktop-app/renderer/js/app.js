@@ -18545,8 +18545,19 @@ function bindEvents() {
   // 顶栏「串口监视器」常驻入口（对标 参考基线 顶栏 ui-toolbar__btn 串口监视器）
   const serialToggleBtn = document.getElementById('serial-toggle-btn');
   if (serialToggleBtn) serialToggleBtn.addEventListener('click', () => {
+    // 2026-12-03 修复：顶栏「串口监视器」按钮是 toggle，原实现只调 showBottomPanel——
+    // 点一次打开、再点还是打开，永远关不掉（实测面板 display 始终 block）。
+    // 正确：串口面板已显示时隐藏（复用 bottom-close-btn 的关闭语义），否则打开。
+    const bp = document.getElementById('bottom-panel');
+    const serialTab = document.querySelector('.bottom-tab[data-panel="serial"]');
+    if (bp && getComputedStyle(bp).display !== 'none' && serialTab && serialTab.classList.contains('active')) {
+      bp.style.display = 'none';
+      serialToggleBtn.classList.remove('active');
+      return;
+    }
     if (typeof showBottomPanel === 'function') showBottomPanel('serial');
     else switchPanel('serial', 'bottom');
+    serialToggleBtn.classList.add('active');
   });
 
   // ===== AI 自动修复编译错误 =====
