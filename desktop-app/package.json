@@ -1,6 +1,6 @@
 {
   "name": "BubaiCode",
-  "version": "1.2.98",
+  "version": "1.2.99",
   "description": "BubaiCode —— 用 AI 打通「从引脚到固件」的嵌入式开发全流程。",
   "main": "main/index.js",
   "author": {
@@ -53,7 +53,7 @@
     "productName": "BubaiCode",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "dist265"
+      "output": "dist266"
     },
     "publish": [
       {

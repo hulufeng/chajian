@@ -5269,6 +5269,33 @@ class RealAIClient {
     };
     const projectTypeDesc = projectTypeMap[projectType] || '通用项目';
 
+    // 2026-12-03 硬件事实卡片：按项目类型注入精简的确定事实（200-400字）。
+    // 弱模型（qwen3-8b）读不进长篇 RAG，但几百字硬事实能提升首次写对率——
+    // 引脚/电平/库函数/FQBN 是模型最常记错编造的部分。
+    // 注：知识问答分支在 5185 行已提前 return，这里只影响写码任务。
+    const HARDWARE_FACTS = {
+      arduino: `## 硬件事实（Arduino / ESP32）
+- 电平：ESP32 系列为 3.3V 逻辑，勿将 5V 信号直接接入 GPIO（需分压/电平转换）；Arduino Uno 为 5V。
+- 板载 LED 引脚：ESP32 DevKit=GPIO2、ESP32-C3 多数板=GPIO8、Arduino Uno=D13；不确定时用 LED_BUILTIN 宏。
+- 框架 API：pinMode(pin,OUTPUT/INPUT)、digitalWrite(pin,HIGH/LOW)、digitalRead(pin)、delay(ms)、millis()、
+  Serial.begin(115200)、Serial.println()；setup() 上电执行一次，loop() 无限循环。
+- WiFi（ESP32）：#include <WiFi.h>，WiFi.begin(ssid,password)，循环判 WiFi.status()==WL_CONNECTED 后再用。
+- FQBN：ESP32=esp32:esp32:esp32，ESP32-C3=esp32:esp32:esp32c3，Uno=arduino:avr:uno。
+- 代码用 \`\`\`ino 围栏标注；必须调用 write_file 工具把代码写入 .ino 文件才算完成（口头声称不算）。`,
+      'esp-idf': `## 硬件事实（ESP-IDF）
+- C 语言，入口 app_main()（在 main/main.c）；用 \`\`\`c 围栏标注。
+- ESP32 为 3.3V 逻辑；GPIO 配置用 gpio_config()、gpio_set_level()；日志用 ESP_LOGI。
+- 必须调用 write_file 工具落盘到 main/ 下的 .c/.h 文件才算完成（口头声称不算）。`,
+      python: `## 事实卡片（Python）
+- 用 \`\`\`py 围栏标注；标准库用法以实际版本为准，不要编造第三方库函数名。
+- 必须调用 write_file 工具落盘到 .py 文件才算完成（口头声称不算）。`,
+      node: `## 事实卡片（Node.js）
+- 用 \`\`\`js 围栏标注；不要编造不存在的 npm 包名或 API。
+- 必须调用 write_file 工具落盘到 .js 文件才算完成（口头声称不算）。`,
+      generic: ''
+    };
+    const hardwareFactsSection = HARDWARE_FACTS[projectType] || '';
+
     // 项目主文件提示
     let mainFileHint = '';
     if (state.projectPath && state.files) {
@@ -5343,6 +5370,7 @@ class RealAIClient {
       : '当前未打开任何项目（欢迎态）。用户尚未选择工作空间，禁止声称「工作区已有 N 个项目」或列出工作区项目；如需项目信息必须先让用户打开项目或调用 list_files（会返回空目录）。';
     return `${identity}
 ${memorySection}${productStageSection}${planProgressSection}
+${hardwareFactsSection}
 ## 当前项目
 - 打开状态: ${projectOpenState}
 - 项目类型: ${projectTypeDesc}
