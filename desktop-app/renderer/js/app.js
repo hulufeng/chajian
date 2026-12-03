@@ -10723,17 +10723,29 @@ async function showAboutDialog() {
 
 function saveCurrentFile() {
   // 保存当前打开的文件
-  if (state.currentFile && state.monacoEditor) {
-    const content = state.monacoEditor.getValue();
-    if (window.BubaiCode && window.BubaiCode.fs) {
-      window.BubaiCode.fs.writeFile(state.currentFile, content).then(result => {
-        if (result.success) {
+  // 2026-12-03 修复（P0）：原实现引用不存在的字段 state.currentFile / state.monacoEditor，
+  // 条件永假 → 静默 no-op，用户在编辑器点保存实际没写磁盘，关软件丢代码（实测复现）。
+  // 真实字段：编辑器 state.editor（Monaco 实例）、当前文件 state.activeTab（openFile 905 行设置）。
+  const editorObj = (state.editor && typeof state.editor.getValue === 'function') ? state.editor
+    : (state.monaco && state.monaco.editor ? state.editor : null);
+  const curFile = state.activeTab || null;
+  if (curFile && editorObj) {
+    const content = editorObj.getValue();
+    // activeTab 是相对路径 → 拼项目根目录成绝对路径（fs.writeFile 需要绝对路径）
+    const abs = (state.projectPath && !/^[a-zA-Z]:[\\/]/.test(curFile))
+      ? (state.projectPath.replace(/[\\/]+$/, '') + '\\' + String(curFile).replace(/\//g, '\\'))
+      : curFile;
+    if (window.BubaiCode && window.BubaiCode.fs && window.BubaiCode.fs.writeFile) {
+      window.BubaiCode.fs.writeFile(abs, content).then(result => {
+        if (result && result.success !== false) {
           showToast('文件已保存', 'success');
-          addOutputLog(`已保存: ${state.currentFile}`, 'success');
+          addOutputLog(`已保存: ${curFile}`, 'success');
         } else {
-          showToast('保存失败: ' + result.error, 'error');
+          showToast('保存失败: ' + ((result && result.error) || '未知错误'), 'error');
         }
-      });
+      }).catch(err => showToast('保存失败: ' + (err.message || err), 'error'));
+    } else {
+      showToast('保存失败: 文件系统接口不可用', 'error');
     }
   } else {
     showToast('没有打开的文件', 'warn');
